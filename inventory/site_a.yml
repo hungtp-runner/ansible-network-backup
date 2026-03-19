@@ -1,0 +1,24 @@
+# Site A (Headquarters) — IPs and group structure only
+# Google Drive folder_ids are in host_vars/<ip>.yml
+
+site_a:
+  children:
+    switch_catalyst:
+      children:
+        switch_core:
+          hosts:
+            10.0.1.1:
+            10.0.1.2:
+        switch_access:
+          hosts:
+            10.0.2.1:
+            10.0.2.2:
+    switch_nexus:
+      hosts:
+        10.0.3.1:
+    wlc_aruba:
+      hosts:
+        10.0.4.1:
+    wlc_unifi_controller:
+      hosts:
+        10.0.5.1:

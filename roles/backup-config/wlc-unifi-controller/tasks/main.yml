@@ -1,0 +1,39 @@
+---
+# Backup UniFi Controller Configuration
+# UniFi uses HTTPS API, not SSH
+
+- name: Trigger UniFi Controller backup via API
+  delegate_to: localhost
+  uri:
+    url: "{{ unifi_controller_url }}/api/s/default/cmd/backup"
+    method: POST
+    body_format: json
+    body: '{"cmd": "backup"}'
+    headers:
+      Cookie: "{{ unifi_session_cookie }}"
+    validate_certs: false
+  register: backup_trigger
+
+- name: Download UniFi backup file
+  delegate_to: localhost
+  get_url:
+    url: "{{ unifi_controller_url }}{{ backup_trigger.json.url }}"
+    dest: "{{ local_backup_folder }}/{{ inventory_hostname }}-backup-{{ date }}.unf"
+    headers:
+      Cookie: "{{ unifi_session_cookie }}"
+    validate_certs: false
+  register: backup_result
+  when: backup_trigger is success
+
+- name: Upload backup to Google Drive
+  delegate_to: localhost
+  google_drive_upload:
+    service_account_credentials: "{{ service_account_credentials }}"
+    folder_id: "{{ folder_id }}"
+    file_path: "{{ local_backup_folder }}/{{ inventory_hostname }}-backup-{{ date }}.unf"
+    file_name_on_drive: "{{ inventory_hostname }}-backup-{{ date }}.unf"
+  register: gdrive_result
+  retries: 2
+  delay: 10
+  until: gdrive_result is success
+  when: backup_result is success

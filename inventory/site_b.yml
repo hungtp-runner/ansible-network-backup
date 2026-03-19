@@ -1,0 +1,10 @@
+site_b:
+  children:
+    switch_catalyst:
+      children:
+        switch_core:
+          hosts:
+            10.1.1.1:
+    wlc_unifi_controller:
+      hosts:
+        10.1.5.1:

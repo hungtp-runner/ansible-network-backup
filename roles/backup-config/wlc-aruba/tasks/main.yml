@@ -1,0 +1,56 @@
+---
+# Backup Aruba WLC Configuration
+
+- name: Backup Aruba WLC config via CLI
+  cli_command:
+    command: "show running-config"
+  register: aruba_config
+
+- name: Save Aruba config to local file
+  delegate_to: localhost
+  copy:
+    content: "{{ aruba_config.stdout }}"
+    dest: "{{ local_backup_folder }}/{{ inventory_hostname }}-running-config-{{ date }}"
+  register: backup_result
+
+- name: Upload backup to file server via SFTP
+  delegate_to: localhost
+  command: "sftp -b - {{ sftp_user }}@{{ sftp_server }}"
+  args:
+    stdin: |
+      put {{ local_backup_folder }}/{{ inventory_hostname }}-running-config-{{ date }} {{ file_server_backup_folder }}{{ inventory_hostname }}-running-config-{{ date }}
+  register: sftp_result
+  failed_when: sftp_result.rc != 0
+  when: backup_result is success
+
+- name: Upload backup to Google Drive
+  delegate_to: localhost
+  google_drive_upload:
+    service_account_credentials: "{{ service_account_credentials }}"
+    folder_id: "{{ folder_id }}"
+    file_path: "{{ local_backup_folder }}/{{ inventory_hostname }}-running-config-{{ date }}"
+    file_name_on_drive: "{{ inventory_hostname }}-running-config-{{ date }}"
+    mime_type: text/plain
+  register: gdrive_result
+  retries: 2
+  delay: 10
+  until: gdrive_result is success
+  when: backup_result is success
+
+- name: List backup files
+  delegate_to: localhost
+  find:
+    paths: "{{ local_backup_folder }}"
+    file_type: file
+  register: backup_files
+  when: backup_result is success
+
+- name: Remove old backups (keep latest 3)
+  delegate_to: localhost
+  file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ (backup_files.files | sort(attribute='mtime', reverse=true))[3:] }}"
+  when:
+    - backup_result is success
+    - backup_files.files | length > 3

@@ -1,0 +1,35 @@
+---
+# Network Device Configuration Backup
+# Usage: ansible-playbook -i inventory/site_a.yml playbook-backup-config.yml
+
+- name: Backup Cisco Catalyst (IOS) Switches
+  hosts: switch_catalyst
+  gather_facts: false
+  ignore_unreachable: true
+  roles:
+    - role: backup-config/switch-catalyst
+  tags: [switch-catalyst]
+
+- name: Backup Cisco Nexus (NX-OS) Switches
+  hosts: switch_nexus
+  gather_facts: false
+  ignore_unreachable: true
+  roles:
+    - role: backup-config/switch-nexus
+  tags: [switch-nexus]
+
+- name: Backup Aruba Wireless Controllers
+  hosts: wlc_aruba
+  gather_facts: false
+  ignore_unreachable: true
+  roles:
+    - role: backup-config/wlc-aruba
+  tags: [wlc-aruba]
+
+- name: Backup UniFi Controller
+  hosts: wlc_unifi_controller
+  gather_facts: false
+  ignore_unreachable: true
+  roles:
+    - role: backup-config/wlc-unifi-controller
+  tags: [wlc-unifi-controller]

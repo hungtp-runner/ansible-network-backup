@@ -1,0 +1,4 @@
+# Encrypted in production with ansible-vault
+# ansible_user: "admin"
+# ansible_password: "your-switch-password"
+# ansible_become_password: "your-enable-password"

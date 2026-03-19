@@ -1,0 +1,68 @@
+---
+# Backup Cisco IOS (Catalyst) Switch Configuration
+# Flow: backup → clean config → upload SFTP → upload GDrive → cleanup old files
+
+# 1. Backup running configuration
+- name: Backup Cisco IOS running config
+  ios_config:
+    backup: yes
+    backup_options:
+      filename: "{{ inventory_hostname }}-running-config-{{ date }}"
+      dir_path: "{{ local_backup_folder }}"
+  register: backup_result
+
+# 2. Clean config output for restore compatibility
+#    Removes all lines before "! Last configuration" header
+- name: Remove header lines before "! Last configuration"
+  delegate_to: localhost
+  replace:
+    path: "{{ local_backup_folder }}/{{ inventory_hostname }}-running-config-{{ date }}"
+    before: '!\n! Last configuration'
+    regexp: '^(.+)$'
+    replace: ''
+  when: backup_result is success
+
+# 3. Upload to file server via SFTP
+- name: Upload backup to file server via SFTP
+  delegate_to: localhost
+  command: "sftp -b - {{ sftp_user }}@{{ sftp_server }}"
+  args:
+    stdin: |
+      put {{ local_backup_folder }}/{{ inventory_hostname }}-running-config-{{ date }} {{ file_server_backup_folder }}{{ inventory_hostname }}-running-config-{{ date }}
+  register: sftp_result
+  failed_when: sftp_result.rc != 0
+  when: backup_result is success
+
+# 4. Upload to Google Drive via custom module
+- name: Upload backup to Google Drive
+  delegate_to: localhost
+  google_drive_upload:
+    service_account_credentials: "{{ service_account_credentials }}"
+    folder_id: "{{ folder_id }}"
+    file_path: "{{ local_backup_folder }}/{{ inventory_hostname }}-running-config-{{ date }}"
+    file_name_on_drive: "{{ inventory_hostname }}-running-config-{{ date }}"
+    mime_type: text/plain
+  register: gdrive_result
+  retries: 2
+  delay: 10
+  until: gdrive_result is success
+  when: backup_result is success
+
+# 5. Cleanup: retain only the 3 most recent backups
+- name: List backup files
+  delegate_to: localhost
+  find:
+    paths: "{{ local_backup_folder }}"
+    file_type: file
+  register: backup_files
+  when: backup_result is success
+
+- name: Remove old backups (keep latest 3)
+  delegate_to: localhost
+  file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ (backup_files.files | sort(attribute='mtime', reverse=true))[3:] }}"
+  when:
+    - backup_result is success
+    - backup_files.files | length > 3

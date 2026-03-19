@@ -1,0 +1,3 @@
+# UniFi Controller — Site B
+device_name: "wlc-site-b-unifi-01"
+folder_id: "your-google-drive-folder-id-here"

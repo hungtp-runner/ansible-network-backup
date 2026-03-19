@@ -1,0 +1,26 @@
+# Ansible vault password (NEVER commit plaintext)
+.vault_pass
+.vault_pass_new
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.env
+
+# Backup files (local backups, not for Git)
+backups/
+*.cfg
+*.conf
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
+
+# Google service account key (NEVER commit)
+*service-account*.json
+*credentials*.json

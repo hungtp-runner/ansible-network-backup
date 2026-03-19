@@ -1,0 +1,16 @@
+site_c:
+  children:
+    switch_catalyst:
+      children:
+        switch_core:
+          hosts:
+            10.2.1.1:
+        switch_access:
+          hosts:
+            10.2.2.1:
+    wlc_aruba:
+      hosts:
+        10.2.4.1:
+    wlc_unifi_controller:
+      hosts:
+        10.2.5.1:

@@ -1,0 +1,2 @@
+ansible_connection: local
+unifi_controller_url: "https://10.0.5.1:8443"
