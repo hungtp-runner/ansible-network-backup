@@ -24,3 +24,6 @@ Thumbs.db
 # Google service account key (NEVER commit)
 *service-account*.json
 *credentials*.json
+
+# Claude Code project context (internal notes, not portfolio content)
+CLAUDE.md

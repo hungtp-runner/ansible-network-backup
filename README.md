@@ -8,7 +8,7 @@
 
 ## The Problem
 
-Managing configuration backups for **50+ network devices** across **3 office sites** from **5 different vendors** was a painful manual process:
+Managing configuration backups for **50+ network devices** across **3 office sites** from **4 different vendors** was a painful manual process:
 
 - SSH into each device individually
 - Run vendor-specific export commands
@@ -23,7 +23,7 @@ This took **2+ hours per session** and was often skipped, leaving the team witho
 An Ansible-based automation that:
 
 - Backs up all device configs in **~10 minutes** via a single command
-- Supports **5 vendor platforms** with vendor-specific roles
+- Supports **4 vendor platforms** with vendor-specific roles
 - Uploads backups to both a **local file server** (SFTP) and **Google Drive** (off-site)
 - Runs **daily at 03:00 AM** via cron with zero human intervention
 - Encrypts all credentials using **Ansible Vault + GPG**
@@ -36,9 +36,8 @@ An Ansible-based automation that:
 │   Ansible    │                         │                        │
 │   Control    │   1. Connect            │  ┌─ Cisco IOS (SSH)    │
 │   Node       │   2. Pull config        │  ├─ Cisco NX-OS (SSH)  │
-│              │   3. Save locally       │  ├─ FortiGate (SSH)    │
-│  (Ubuntu)    │                         │  ├─ Aruba WLC (SSH)    │
-│              │                         │  └─ UniFi (HTTPS/API)  │
+│              │   3. Save locally       │  ├─ Aruba WLC (SSH)    │
+│  (Ubuntu)    │                         │  └─ UniFi (SSH)        │
 └──────┬───────┘                         └────────────────────────┘
        │                                    50+ devices × 3 sites
        │
@@ -55,9 +54,8 @@ An Ansible-based automation that:
 |---|---|---|---|
 | Core / Access Switches | Cisco IOS | `network_cli` (SSH) | `ios_config backup` |
 | Data Center Switches | Cisco NX-OS | `network_cli` (SSH) | `nxos_config backup` |
-| Firewalls | FortiGate (FortiOS) | `network_cli` (SSH) | `fortios_monitor_fact` |
 | Wireless Controllers | Aruba | `network_cli` (SSH) | CLI export |
-| Wireless Controllers | Ubiquiti UniFi | HTTPS (API) | UniFi Controller API |
+| Wireless Controllers | Ubiquiti UniFi | SSH | Fetch auto-backup file from controller filesystem |
 
 ## Project Structure
 
@@ -87,7 +85,9 @@ ansible-network-backup/
 │   │   └── vault                        # Encrypted: SSH credentials
 │   ├── switch_nexus/main.yml
 │   ├── wlc_aruba/main.yml
-│   └── wlc_unifi_controller/main.yml
+│   └── wlc_unifi_controller/
+│       ├── main.yml                     # Controller URL, backup paths
+│       └── vault                        # Encrypted: UniFi credentials
 │
 ├── host_vars/                           # Per-host variables (Google Drive folder IDs)
 │   ├── 10.0.1.1.yml                     # folder_id, device_name for each host
@@ -229,6 +229,7 @@ A custom Ansible module that uploads files to Google Drive using a Service Accou
 from ansible.module_utils.basic import AnsibleModule
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
+from googleapiclient.errors import HttpError
 from google.oauth2.service_account import Credentials
 
 def main():
@@ -257,16 +258,19 @@ def main():
             body=file_metadata, media_body=media, supportsAllDrives=True, fields='id'
         ).execute()
         module.exit_json(changed=True, msg=f"Uploaded '{file_name}' — File ID: {result.get('id')}")
-    except Exception as error:
+    except HttpError as error:
         module.fail_json(msg=f"Upload failed: {error}")
 
 if __name__ == '__main__':
     main()
 ```
 
-## Secrets Management: Ansible Vault + GPG
+## Secrets Management: SSH Keys + Ansible Vault + GPG
 
-All credentials are encrypted with Ansible Vault, and the vault password itself is protected with GPG:
+All devices (including UniFi Controller) authenticate via **SSH key** (`~/.ssh/network_backup_key`). The only secret stored in Ansible Vault is:
+- `ansible_become_password` — Cisco IOS enable password (entered after SSH key login)
+
+The vault password itself is protected with GPG:
 
 ```
 .vault_pass.gpg ──► GPG decrypt ──► .vault_pass ──► unlocks vault files
@@ -360,7 +364,7 @@ pip install ansible-core==2.15.6 google-api-python-client google-auth
 
 ## Lessons Learned
 
-1. **Start with one vendor, iterate.** I began with Cisco IOS only, then added NX-OS, FortiGate, Aruba, and UniFi one at a time over several months.
+1. **Start with one vendor, iterate.** I began with Cisco IOS only, then added NX-OS, Aruba, and UniFi one at a time over several months.
 
 2. **Backup first, clean up after.** An earlier version deleted old files before creating new backups — risky if the backup step fails. Now cleanup only runs after a successful backup.
 

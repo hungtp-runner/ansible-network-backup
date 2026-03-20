@@ -1,0 +1,2 @@
+local_backup_folder: "{{ local_backup_base }}/switch_access/{{ inventory_hostname }}"
+file_server_backup_folder: "/backups/switch_access/"

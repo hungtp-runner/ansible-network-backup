@@ -1,30 +1,38 @@
 ---
 # Backup UniFi Controller Configuration
-# UniFi uses HTTPS API, not SSH
+# Connects via SSH (key auth), fetches the latest auto-generated backup file
+# from the controller filesystem — no API credentials required
+# Flow: find latest backup → fetch to control node → SFTP → GDrive → cleanup
 
-- name: Trigger UniFi Controller backup via API
-  delegate_to: localhost
-  uri:
-    url: "{{ unifi_controller_url }}/api/s/default/cmd/backup"
-    method: POST
-    body_format: json
-    body: '{"cmd": "backup"}'
-    headers:
-      Cookie: "{{ unifi_session_cookie }}"
-    validate_certs: false
-  register: backup_trigger
+# 1. Find the latest auto-generated backup file on the controller
+- name: Find latest UniFi backup file on controller
+  find:
+    paths: "{{ unifi_backup_dir }}"
+    patterns: "*.unf"
+    file_type: file
+  register: unifi_backup_files
 
-- name: Download UniFi backup file
-  delegate_to: localhost
-  get_url:
-    url: "{{ unifi_controller_url }}{{ backup_trigger.json.url }}"
+# 2. Fetch the latest backup file to the control node
+- name: Fetch latest UniFi backup file
+  fetch:
+    src: "{{ (unifi_backup_files.files | sort(attribute='mtime', reverse=true) | first).path }}"
     dest: "{{ local_backup_folder }}/{{ inventory_hostname }}-backup-{{ date }}.unf"
-    headers:
-      Cookie: "{{ unifi_session_cookie }}"
-    validate_certs: false
+    flat: yes
   register: backup_result
-  when: backup_trigger is success
+  when: unifi_backup_files.matched > 0
 
+# 3. Upload to file server via SFTP
+- name: Upload backup to file server via SFTP
+  delegate_to: localhost
+  command: "sftp -b - {{ sftp_user }}@{{ sftp_server }}"
+  args:
+    stdin: |
+      put {{ local_backup_folder }}/{{ inventory_hostname }}-backup-{{ date }}.unf {{ file_server_backup_folder }}{{ inventory_hostname }}-backup-{{ date }}.unf
+  register: sftp_result
+  failed_when: sftp_result.rc != 0
+  when: backup_result is success
+
+# 4. Upload to Google Drive via custom module
 - name: Upload backup to Google Drive
   delegate_to: localhost
   google_drive_upload:
@@ -37,3 +45,22 @@
   delay: 10
   until: gdrive_result is success
   when: backup_result is success
+
+# 5. Cleanup: retain only the 3 most recent local backups
+- name: List local backup files
+  delegate_to: localhost
+  find:
+    paths: "{{ local_backup_folder }}"
+    file_type: file
+  register: backup_files
+  when: backup_result is success
+
+- name: Remove old local backups (keep latest 3)
+  delegate_to: localhost
+  file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ (backup_files.files | sort(attribute='mtime', reverse=true))[3:] }}"
+  when:
+    - backup_result is success
+    - backup_files.files | length > 3
