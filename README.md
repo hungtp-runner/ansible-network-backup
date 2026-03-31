@@ -31,7 +31,7 @@ An Ansible-based automation that:
 ## Architecture
 
 ```
-┌──────────────┐      SSH / HTTPS       ┌────────────────────────┐
+┌──────────────┐      SSH / HTTPS        ┌────────────────────────┐
 │              │ ─────────────────────►  │    Network Devices     │
 │   Ansible    │                         │                        │
 │   Control    │   1. Connect            │  ┌─ Cisco IOS (SSH)    │
