@@ -1,0 +1,132 @@
+---
+- name: Exercise actual artifact publishing and retention on synthetic local files
+  hosts: localhost
+  connection: local
+  gather_facts: true
+  tags: [offline]
+  vars:
+    backup_upload_sftp: false
+    backup_upload_drive: false
+    slack_notify_enabled: false
+    backup_keep: 3
+    site_name: Offline Test
+  tasks:
+    - name: Allocate isolated temporary test directory
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: network-backup-test-
+      register: test_directory
+
+    - name: Test artifact workflow
+      block:
+        - name: Set synthetic run state
+          ansible.builtin.set_fact:
+            local_backup_folder: "{{ test_directory.path }}"
+            backup_filename: localhost-running-config-20261216T120000000000Z
+            backup_attempted: true
+            backup_status: failed
+            playbook_start_epoch: "{{ ansible_date_time.epoch }}"
+
+        - name: Write old synthetic backups and an unrelated host backup
+          ansible.builtin.copy:
+            content: 'synthetic-config'
+            dest: "{{ test_directory.path }}/{{ item }}"
+            mode: '0600'
+          loop:
+            - localhost-running-config-20260101T000000000001Z
+            - localhost-running-config-20260101T000000000002Z
+            - localhost-running-config-20260101T000000000003Z
+            - localhost-running-config-20260101T000000000004Z
+            - other-device-running-config-1
+
+        - name: Create new synthetic artifact
+          ansible.builtin.copy:
+            content: 'latest-synthetic-config'
+            dest: "{{ test_directory.path }}/{{ backup_filename }}"
+            mode: '0600'
+
+        - name: Run real publish role with remote adapters disabled
+          ansible.builtin.include_role:
+            name: backup-config/publish
+
+        - name: Inspect remaining backups
+          ansible.builtin.find:
+            paths: "{{ test_directory.path }}"
+            patterns: localhost-running-config-*
+            excludes: '*.sha256'
+          register: remaining_backups
+
+        - name: Check other host artifact and new checksum sidecar
+          ansible.builtin.stat:
+            path: "{{ test_directory.path }}/{{ item }}"
+          loop:
+            - other-device-running-config-1
+            - localhost-running-config-20261216T120000000000Z.sha256
+          register: preserved_artifacts
+
+        - name: Assert successful scoped retention
+          ansible.builtin.assert:
+            that:
+              - backup_status == 'success'
+              - backup_sha256 | length == 64
+              - remaining_backups.matched | int == 3
+              - preserved_artifacts.results | map(attribute='stat.exists') | min
+
+        - name: Add a skipped host to test subset reporting
+          ansible.builtin.add_host:
+            name: skipped-device
+            groups: switch_nexus
+
+        - name: Run real summary role without posting to Slack
+          ansible.builtin.include_role:
+            name: notify-slack
+
+        - name: Assert only attempted host is counted
+          ansible.builtin.assert:
+            that:
+              - backup_summary.total | int == 1
+              - backup_summary.unreachable | length == 0
+
+        - name: Exercise upload failure without using the network
+          ansible.builtin.include_tasks: upload-failure.yml
+
+        - name: Create an invalid empty artifact
+          ansible.builtin.copy:
+            content: ''
+            dest: "{{ test_directory.path }}/localhost-running-config-empty"
+            mode: '0600'
+
+        - name: Require validation to reject the empty backup
+          block:
+            - name: Select empty artifact and reset status
+              ansible.builtin.set_fact:
+                backup_filename: localhost-running-config-empty
+                backup_status: failed
+
+            - name: Validate empty artifact through real publish role
+              ansible.builtin.include_role:
+                name: backup-config/publish
+
+            - name: Mark unexpected acceptance
+              ansible.builtin.set_fact:
+                empty_artifact_accepted: true
+          rescue:
+            - name: Record expected validation failure
+              ansible.builtin.set_fact:
+                empty_artifact_rejected: true
+
+        - name: Assert failure was visible and not reported as success
+          ansible.builtin.assert:
+            that:
+              - empty_artifact_rejected | default(false)
+              - not (empty_artifact_accepted | default(false))
+              - backup_status == 'failed'
+              - backup_failure_stage == 'artifact'
+
+        - name: Exercise empty-file and sidecar-directory retention safety
+          ansible.builtin.include_tasks: retention-safety.yml
+      always:
+        - name: Remove only the allocated synthetic test directory
+          ansible.builtin.file:
+            path: "{{ test_directory.path }}"
+            state: absent

@@ -11,6 +11,7 @@ __pycache__/
 # Backup files (local backups, not for Git)
 backups/
 *.cfg
+!ansible.cfg
 *.conf
 
 # OS files
@@ -27,3 +28,14 @@ Thumbs.db
 
 # Claude Code project context (internal notes, not portfolio content)
 CLAUDE.md
+.claude/
+AGENTS.md
+.repomixignore
+release-manifest.json
+.venv/
+local/
+*sa-key*.json
+*.pem
+*.key
+.vault_pass*
+docs/network-backup-review-plan.md

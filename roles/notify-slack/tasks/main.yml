@@ -1,0 +1,52 @@
+---
+- name: Collect candidate inventory hosts
+  ansible.builtin.set_fact:
+    report_hosts: >-
+      {{ (groups['switch_catalyst'] | default([]))
+         + (groups['switch_nexus'] | default([]))
+         + (groups['wlc_aruba'] | default([]))
+         + (groups['wlc_unifi_controller'] | default([])) }}
+
+- name: Build summary for attempted devices only
+  ansible.builtin.set_fact:
+    backup_summary: "{{ hostvars | backup_report(report_hosts, playbook_start_epoch, ansible_date_time.epoch) }}"
+
+- name: Display counts without credentials or backup contents
+  ansible.builtin.debug:
+    msg:
+      attempted: "{{ backup_summary.total }}"
+      success: "{{ backup_summary.success | length }}"
+      failed: "{{ backup_summary.failed | length }}"
+      unreachable: "{{ backup_summary.unreachable | length }}"
+
+- name: Send optional Slack report
+  when:
+    - slack_notify_enabled | bool
+    - backup_summary.total | int > 0
+  block:
+    - name: Require a Slack Incoming Webhook URL
+      ansible.builtin.assert:
+        that: slack_webhook_url is match('^https://hooks[.]slack[.]com/services/[A-Za-z0-9/_-]+$')
+      no_log: true
+
+    - name: Post summary with secret URL hidden from logs
+      ansible.builtin.uri:
+        url: "{{ slack_webhook_url }}"
+        method: POST
+        body_format: json
+        body:
+          attachments:
+            - title: "Network Backup Report — {{ backup_summary.sites | join(', ') }}"
+              color: "{{ backup_summary.color }}"
+              fields:
+                - title: Duration (seconds)
+                  value: "{{ backup_summary.duration_seconds | string }}"
+                  short: true
+                - title: Success / Failed / Unreachable
+                  value: "{{ backup_summary.success | length }} / {{ backup_summary.failed | length }} / {{ backup_summary.unreachable | length }}"
+                  short: true
+                - title: Issues
+                  value: "{{ backup_summary.issues }}"
+                  short: false
+        status_code: 200
+      no_log: true

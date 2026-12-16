@@ -1,0 +1,146 @@
+---
+# Include from the offline localhost play; all fixtures live in this taskfile's temp directory.
+- name: Allocate isolated retention safety fixtures
+  ansible.builtin.tempfile:
+    state: directory
+    prefix: backup-retention-safety-
+  register: retention_safety_directory
+
+- name: Exercise retention safety through the real publish role
+  vars:
+    backup_upload_sftp: false
+    backup_upload_drive: false
+  block:
+    - name: Create separate directories for retention cases
+      ansible.builtin.file:
+        path: "{{ retention_safety_directory.path }}/{{ item }}"
+        state: directory
+        mode: '0700'
+      loop: [empty, sidecar]
+
+    - name: Select empty-file regression fixtures
+      ansible.builtin.set_fact:
+        local_backup_folder: "{{ retention_safety_directory.path }}/empty"
+        backup_filename: "{{ inventory_hostname }}-running-config-20260103"
+        backup_status: failed
+
+    - name: Write three valid artifacts and a newer empty artifact
+      ansible.builtin.copy:
+        dest: "{{ local_backup_folder }}/{{ inventory_hostname }}-running-config-2026010{{ item }}"
+        content: "{{ '' if item == 4 else 'synthetic-config' }}"
+        mode: '0600'
+      loop: [1, 2, 3, 4]
+
+    - name: Set deterministic artifact modification times
+      ansible.builtin.file:
+        path: "{{ local_backup_folder }}/{{ inventory_hostname }}-running-config-2026010{{ item }}"
+        modification_time: "2026010{{ item }}0000.00"
+      loop: [1, 2, 3, 4]
+
+    - name: Retain two valid backups despite a newer empty file
+      ansible.builtin.include_role:
+        name: backup-config/publish
+      vars:
+        backup_keep: 2
+
+    - name: Inspect empty-file retention outcome
+      ansible.builtin.stat:
+        path: "{{ local_backup_folder }}/{{ inventory_hostname }}-running-config-2026010{{ item }}"
+        follow: false
+      loop: [1, 2, 3, 4]
+      register: empty_retention_outcome
+
+    - name: Require exactly the oldest valid backup to be deleted
+      ansible.builtin.assert:
+        that:
+          - backup_status == 'success'
+          - not empty_retention_outcome.results[0].stat.exists
+          - empty_retention_outcome.results[1].stat.exists
+          - empty_retention_outcome.results[2].stat.exists
+          - empty_retention_outcome.results[3].stat.exists
+          - empty_retention_outcome.results[3].stat.size == 0
+
+    - name: Select sidecar-directory regression fixtures
+      ansible.builtin.set_fact:
+        local_backup_folder: "{{ retention_safety_directory.path }}/sidecar"
+        backup_filename: "{{ inventory_hostname }}-running-config-20260103"
+        backup_status: failed
+        retention_directory_rejected: false
+        retention_directory_accepted: false
+
+    - name: Write three valid artifacts for directory rejection
+      ansible.builtin.copy:
+        dest: "{{ local_backup_folder }}/{{ inventory_hostname }}-running-config-2026010{{ item }}"
+        content: synthetic-config
+        mode: '0600'
+      loop: [1, 2, 3]
+
+    - name: Set deterministic times for directory rejection
+      ansible.builtin.file:
+        path: "{{ local_backup_folder }}/{{ inventory_hostname }}-running-config-2026010{{ item }}"
+        modification_time: "2026010{{ item }}0000.00"
+      loop: [1, 2, 3]
+
+    - name: Create a directory masquerading as the last old checksum sidecar
+      ansible.builtin.file:
+        path: "{{ local_backup_folder }}/{{ inventory_hostname }}-running-config-20260101.sha256"
+        state: directory
+        mode: '0700'
+
+    - name: Write directory sentinel and ordinary old checksum sidecar
+      ansible.builtin.copy:
+        dest: "{{ local_backup_folder }}/{{ item }}"
+        content: must-survive-retention
+        mode: '0600'
+      loop:
+        - "{{ inventory_hostname }}-running-config-20260101.sha256/sentinel"
+        - "{{ inventory_hostname }}-running-config-20260102.sha256"
+
+    - name: Require sidecar directory rejection before any deletion
+      block:
+        - name: Attempt retention with an unsafe sidecar directory
+          ansible.builtin.include_role:
+            name: backup-config/publish
+          vars:
+            backup_keep: 1
+
+        - name: Record unexpected sidecar directory acceptance
+          ansible.builtin.set_fact:
+            retention_directory_accepted: true
+      rescue:
+        - name: Confirm rejection occurred at retention target validation
+          ansible.builtin.assert:
+            that:
+              - backup_failure_stage == 'retention'
+              - backup_status == 'failed'
+              - ansible_failed_task.name == 'Require every existing retention target to be a regular file'
+
+        - name: Record expected sidecar directory rejection
+          ansible.builtin.set_fact:
+            retention_directory_rejected: true
+
+    - name: Inspect every artifact and preexisting sidecar after rejection
+      ansible.builtin.stat:
+        path: "{{ local_backup_folder }}/{{ item }}"
+        follow: false
+      loop:
+        - "{{ inventory_hostname }}-running-config-20260101"
+        - "{{ inventory_hostname }}-running-config-20260102"
+        - "{{ inventory_hostname }}-running-config-20260103"
+        - "{{ inventory_hostname }}-running-config-20260101.sha256"
+        - "{{ inventory_hostname }}-running-config-20260101.sha256/sentinel"
+        - "{{ inventory_hostname }}-running-config-20260102.sha256"
+      register: rejected_retention_outcome
+
+    - name: Require all original deletion targets and sentinel to survive
+      ansible.builtin.assert:
+        that:
+          - retention_directory_rejected
+          - not retention_directory_accepted
+          - rejected_retention_outcome.results | map(attribute='stat.exists') | min
+          - rejected_retention_outcome.results[3].stat.isdir
+  always:
+    - name: Remove only the allocated retention safety fixtures
+      ansible.builtin.file:
+        path: "{{ retention_safety_directory.path }}"
+        state: absent

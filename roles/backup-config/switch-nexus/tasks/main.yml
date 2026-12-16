@@ -1,52 +1,64 @@
 ---
-# Backup Cisco NX-OS (Nexus) Switch Configuration
+- name: Require controller initialization before any device connection
+  ansible.builtin.assert:
+    that:
+      - hostvars['localhost'].backup_controller_initialized | default(false) | bool
+    fail_msg: Include localhost in --limit and keep always tasks enabled; controller initialization is required.
 
-- name: Backup Cisco NX-OS running config
-  nxos_config:
-    backup: yes
-    backup_options:
-      filename: "{{ inventory_hostname }}-running-config-{{ date }}"
-      dir_path: "{{ local_backup_folder }}"
-  register: backup_result
+- name: Mark backup attempt before connecting to device
+  ansible.builtin.set_fact:
+    backup_attempted: true
+    capture_result: {}
+    unifi_fetch_result: {}
+    backup_status: failed
+    backup_failure_stage: preflight
+    backup_filename: "{{ inventory_hostname }}-running-config-{{ backup_run_id }}"
 
-- name: Upload backup to file server via SFTP
-  delegate_to: localhost
-  command: "sftp -b - {{ sftp_user }}@{{ sftp_server }}"
-  args:
-    stdin: |
-      put {{ local_backup_folder }}/{{ inventory_hostname }}-running-config-{{ date }} {{ file_server_backup_folder }}{{ inventory_hostname }}-running-config-{{ date }}
-  register: sftp_result
-  failed_when: sftp_result.rc != 0
-  when: backup_result is success
+- name: Capture, verify and publish backup
+  block:
+    - name: Validate host and live-backup opt-in
+      ansible.builtin.assert:
+        that:
+          - backup_live_enabled | default(false) | bool
+          - not ansible_check_mode
+          - inventory_hostname is match('^[A-Za-z0-9][A-Za-z0-9_.-]*$')
+          - backup_run_id is match('^[0-9]{8}T[0-9]{12}Z$')
+          - local_backup_folder is match('^/[A-Za-z0-9_./-]+$')
+          - local_backup_folder != '/'
+          - "'..' not in local_backup_folder.split('/')"
+        fail_msg: Invalid backup input or live backups not enabled.
 
-- name: Upload backup to Google Drive
-  delegate_to: localhost
-  google_drive_upload:
-    service_account_credentials: "{{ service_account_credentials }}"
-    folder_id: "{{ folder_id }}"
-    file_path: "{{ local_backup_folder }}/{{ inventory_hostname }}-running-config-{{ date }}"
-    file_name_on_drive: "{{ inventory_hostname }}-running-config-{{ date }}"
-    mime_type: text/plain
-  register: gdrive_result
-  retries: 2
-  delay: 10
-  until: gdrive_result is success
-  when: backup_result is success
+    - name: Create private controller artifact directory
+      ansible.builtin.file:
+        path: "{{ local_backup_folder }}"
+        state: directory
+        mode: '0700'
+      delegate_to: localhost
 
-- name: List backup files
-  delegate_to: localhost
-  find:
-    paths: "{{ local_backup_folder }}"
-    file_type: file
-  register: backup_files
-  when: backup_result is success
+    - name: Record capture stage
+      ansible.builtin.set_fact:
+        backup_failure_stage: capture
 
-- name: Remove old backups (keep latest 3)
-  delegate_to: localhost
-  file:
-    path: "{{ item.path }}"
-    state: absent
-  loop: "{{ (backup_files.files | sort(attribute='mtime', reverse=true))[3:] }}"
-  when:
-    - backup_result is success
-    - backup_files.files | length > 3
+    - name: Capture Cisco NX-OS running configuration
+      cisco.nxos.nxos_config:
+        backup: true
+        backup_options:
+          filename: "{{ backup_filename }}"
+          dir_path: "{{ local_backup_folder }}"
+      register: capture_result
+
+    - name: Reject unreachable capture
+      ansible.builtin.assert:
+        that: not (capture_result.unreachable | default(false))
+
+    - name: Verify, upload and retain artifacts
+      ansible.builtin.include_role:
+        name: backup-config/publish
+
+  rescue:
+    - name: Record failure without treating missing artifacts as unreachable
+      ansible.builtin.set_fact:
+        backup_status: >-
+          {{ 'unreachable' if ((capture_result | default({})).unreachable | default(false)
+               or (unifi_fetch_result | default({})).unreachable | default(false))
+             else 'failed' }}

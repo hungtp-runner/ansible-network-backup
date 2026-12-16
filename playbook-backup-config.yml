@@ -1,8 +1,25 @@
 ---
-# Network Device Configuration Backup
-# Usage: ansible-playbook -i inventory/site_a.yml playbook-backup-config.yml
+- name: Initialize explicitly enabled live backup run
+  hosts: localhost
+  connection: local
+  gather_facts: true
+  any_errors_fatal: true
+  tags: [always]
+  tasks:
+    - name: Require deliberate live-run opt-in
+      ansible.builtin.assert:
+        that:
+          - backup_live_enabled | default(false) | bool
+          - not ansible_check_mode
+        fail_msg: Use the offline tests for checks; live backups require backup_live_enabled=true.
 
-- name: Backup Cisco Catalyst (IOS) Switches
+    - name: Capture one run identity and start time
+      ansible.builtin.set_fact:
+        backup_run_id: "{{ now(utc=true, fmt='%Y%m%dT%H%M%S%fZ') }}"
+        playbook_start_epoch: "{{ ansible_date_time.epoch }}"
+        backup_controller_initialized: true
+
+- name: Backup Cisco Catalyst switches
   hosts: switch_catalyst
   gather_facts: false
   ignore_unreachable: true
@@ -10,7 +27,7 @@
     - role: backup-config/switch-catalyst
   tags: [switch-catalyst]
 
-- name: Backup Cisco Nexus (NX-OS) Switches
+- name: Backup Cisco Nexus switches
   hosts: switch_nexus
   gather_facts: false
   ignore_unreachable: true
@@ -18,7 +35,7 @@
     - role: backup-config/switch-nexus
   tags: [switch-nexus]
 
-- name: Backup Aruba Wireless Controllers
+- name: Backup Aruba wireless controllers
   hosts: wlc_aruba
   gather_facts: false
   ignore_unreachable: true
@@ -26,10 +43,31 @@
     - role: backup-config/wlc-aruba
   tags: [wlc-aruba]
 
-- name: Backup UniFi Controller
+- name: Fetch existing UniFi controller backups
   hosts: wlc_unifi_controller
   gather_facts: false
   ignore_unreachable: true
   roles:
     - role: backup-config/wlc-unifi-controller
   tags: [wlc-unifi-controller]
+
+- name: Report attempted hosts
+  hosts: localhost
+  connection: local
+  gather_facts: true
+  tags: [always]
+  roles:
+    - role: notify-slack
+
+- name: Fail run if any attempted backup failed
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tags: [always]
+  tasks:
+    - name: Enforce final backup outcome after reporting
+      ansible.builtin.assert:
+        that:
+          - backup_summary.failed | length == 0
+          - backup_summary.unreachable | length == 0
+        fail_msg: One or more device backups failed. Inspect the report and failure stage.

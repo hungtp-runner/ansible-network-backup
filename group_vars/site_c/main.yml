@@ -1,2 +1,3 @@
 # Site-specific variables for site_c
+site_name: Site C
 # Add site-specific backup paths or notification channels here

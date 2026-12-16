@@ -1,64 +1,34 @@
-# Security Policy
+# Security boundaries
 
-## Credential Management
+Network configuration backups can contain passwords, keys and internal topology.
+Keep artifacts outside Git and restrict controller directories/files to 0700/0600.
+Local artifacts and SFTP transfers are not application-level encrypted archives;
+there is no automatic claim of encryption at rest on the file server or Drive.
 
-This project handles network device credentials and cloud service accounts. All secrets are encrypted and never stored in plaintext in the repository.
+Use a dedicated lab inventory and scoped device, SFTP and Drive accounts. Keep
+credentials outside Git using an ignored local file, protected environment or
+Ansible Vault. Never commit plaintext Vault passwords, service-account JSON,
+SSH private keys, webhook URLs or real configuration exports. Ignore patterns
+reduce accidents; they do not validate that content is safe to publish.
 
-### Ansible Vault
+SSH/SFTP host-key checking stays enabled. Populate known_hosts deliberately.
+SFTP uses key authentication, BatchMode and an argument list. Do not weaken
+host-key checking or embed passwords in a shell command to make a run pass.
 
-Sensitive variables (e.g., `ansible_become_password`) are stored in encrypted `vault` files within `group_vars/`:
+The Drive adapter requests https://www.googleapis.com/auth/drive and uses the
+service account's actual folder permissions. Restrict it to the intended backup
+destination. Upload tasks hide credentials/IDs, and failures do not print raw
+Google API errors. SHA256 app properties support retry lookup; remote MD5 is
+used for byte-integrity comparison, not as a cryptographic authentication method.
 
-```
-group_vars/
-├── switch_core/vault       # Encrypted SSH credentials
-├── switch_access/vault     # Encrypted SSH credentials
-└── wlc_unifi_controller/vault  # Encrypted UniFi credentials
-```
+Slack Incoming Webhook URLs are credentials. Notification tasks suppress their
+arguments/results. Reports contain host identifiers but no configuration bodies;
+channel access and retention policies must suit those identifiers.
 
-Vault files are encrypted with `ansible-vault` and safe to commit. Never store plaintext credentials in `main.yml` or inventory files.
+The uploader's lookup and creation are not a transaction. Concurrent jobs can
+still create duplicates. Serialize runs for a device and inspect duplicate
+candidates instead of deleting objects automatically.
 
-### Vault Password Protection (GPG)
-
-The vault password itself is encrypted with GPG:
-
-```
-.vault_pass.gpg   ← committed to Git (safe)
-.vault_pass       ← plaintext, generated at runtime, NEVER committed
-```
-
-`.vault_pass` is listed in `.gitignore`. Always remove it after use:
-
-```bash
-gpg --decrypt .vault_pass.gpg > .vault_pass
-# ... run playbook ...
-rm -f .vault_pass
-```
-
-### SSH Authentication
-
-All network devices authenticate via SSH key (`~/.ssh/network_backup_key`). Password-based SSH is not used. The only password stored in vault is the Cisco IOS enable password (`ansible_become_password`).
-
-### Google Drive Service Account
-
-The Google Drive service account credentials JSON file is referenced by path at runtime and is **not** committed to this repository. Grant the service account only the `drive.file` scope — do not use full Drive access.
-
-## Files That Must Never Be Committed
-
-| File / Pattern | Reason |
-|---|---|
-| `.vault_pass` | Plaintext vault password |
-| `*.json` (service account) | Google Drive API credentials |
-| `~/.ssh/network_backup_key` | SSH private key |
-| Any plaintext password | All secrets must go through Vault |
-
-These are enforced via `.gitignore`.
-
-## Repository Notice
-
-This repository is a sanitized portfolio version. All real IP addresses, hostnames, folder IDs, and company-specific details have been replaced with example values. No production credentials or internal network topology are present.
-
-## Reporting a Security Issue
-
-If you discover a security vulnerability, please contact the maintainer directly at **hungtrph@gmail.com**.
-
-Do **NOT** open a public GitHub issue for security vulnerabilities — public issues are visible to everyone and may expose the vulnerability before a fix is available.
+This repository has offline regression evidence, not a production security
+assessment. Report issues privately using sanitized examples; never include
+credentials, device configs or personal information in a public issue.

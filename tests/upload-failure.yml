@@ -1,0 +1,40 @@
+---
+- name: Reset test outcome before injected SFTP failure
+  ansible.builtin.set_fact:
+    backup_filename: localhost-running-config-20261216T120000000000Z
+    backup_status: failed
+
+- name: Require failed upload to stop before retention
+  block:
+    - name: Exercise real publish role with a failing local transfer adapter
+      ansible.builtin.include_role:
+        name: backup-config/publish
+      vars:
+        backup_upload_sftp: true
+        backup_upload_drive: false
+        sftp_binary: "{{ playbook_dir }}/fixtures/fail-sftp.sh"
+        sftp_user: demo
+        sftp_server: sftp.example.invalid
+        sftp_ssh_private_key_file: /unused/mock-key
+        file_server_backup_folder: /backups/demo
+
+    - name: Record unexpected upload acceptance
+      ansible.builtin.set_fact:
+        failed_upload_accepted: true
+  rescue:
+    - name: Confirm local adapter failed with the expected status
+      ansible.builtin.assert:
+        that:
+          - ansible_failed_result.rc | int == 11
+          - backup_failure_stage == 'sftp'
+          - backup_status == 'failed'
+
+    - name: Record expected upload rejection
+      ansible.builtin.set_fact:
+        failed_upload_rejected: true
+
+- name: Assert failure was not reported as success
+  ansible.builtin.assert:
+    that:
+      - failed_upload_rejected | default(false)
+      - not (failed_upload_accepted | default(false))

@@ -1,0 +1,145 @@
+---
+- name: Record artifact validation stage
+  ansible.builtin.set_fact:
+    backup_failure_stage: artifact
+
+- name: Inspect captured backup without exposing its contents
+  ansible.builtin.stat:
+    path: "{{ local_backup_folder }}/{{ backup_filename }}"
+    checksum_algorithm: sha256
+    follow: false
+  register: captured_artifact
+  delegate_to: localhost
+
+- name: Require a regular nonempty backup file
+  ansible.builtin.assert:
+    that:
+      - captured_artifact.stat.exists
+      - captured_artifact.stat.isreg | default(false)
+      - not (captured_artifact.stat.islnk | default(false))
+      - captured_artifact.stat.size | default(0) | int > 0
+
+- name: Restrict artifact permissions
+  ansible.builtin.file:
+    path: "{{ local_backup_folder }}/{{ backup_filename }}"
+    mode: '0600'
+  delegate_to: localhost
+
+- name: Record verified artifact checksum
+  ansible.builtin.set_fact:
+    backup_sha256: "{{ captured_artifact.stat.checksum }}"
+
+- name: Write private checksum sidecar
+  ansible.builtin.copy:
+    content: "{{ backup_sha256 }}  {{ backup_filename }}\n"
+    dest: "{{ local_backup_folder }}/{{ backup_filename }}.sha256"
+    mode: '0600'
+  delegate_to: localhost
+
+- name: Publish artifact and checksum to SFTP
+  when: backup_upload_sftp | bool
+  block:
+    - name: Record SFTP stage
+      ansible.builtin.set_fact:
+        backup_failure_stage: sftp
+
+    - name: Validate SFTP batch arguments
+      ansible.builtin.assert:
+        that:
+          - sftp_user is match('^[A-Za-z0-9_.-]+$')
+          - sftp_server is match('^[A-Za-z0-9][A-Za-z0-9_.-]*$')
+          - file_server_backup_folder is match('^/[A-Za-z0-9_./-]+$')
+          - file_server_backup_folder != '/'
+          - local_backup_folder is match('^/[A-Za-z0-9_./-]+$')
+          - "'..' not in local_backup_folder.split('/')"
+          - "'..' not in file_server_backup_folder.split('/')"
+          - backup_filename is match('^[A-Za-z0-9_.-]+$')
+
+    - name: Upload through key-authenticated SFTP without a shell
+      ansible.builtin.command:
+        argv:
+          - "{{ sftp_binary | default('sftp') }}"
+          - '-oBatchMode=yes'
+          - '-oStrictHostKeyChecking=yes'
+          - '-i'
+          - "{{ sftp_ssh_private_key_file }}"
+          - '-b'
+          - '-'
+          - "{{ sftp_user }}@{{ sftp_server }}"
+        stdin: |
+          put {{ local_backup_folder }}/{{ backup_filename }} {{ file_server_backup_folder | regex_replace('/$', '') }}/{{ backup_filename }}
+          put {{ local_backup_folder }}/{{ backup_filename }}.sha256 {{ file_server_backup_folder | regex_replace('/$', '') }}/{{ backup_filename }}.sha256
+      changed_when: true
+      delegate_to: localhost
+
+- name: Publish artifact to Google Drive
+  when: backup_upload_drive | bool
+  block:
+    - name: Record Drive stage
+      ansible.builtin.set_fact:
+        backup_failure_stage: drive
+
+    - name: Upload with checksum verification and retry deduplication
+      google_drive_upload:
+        service_account_credentials: "{{ service_account_credentials }}"
+        folder_id: "{{ folder_id }}"
+        file_path: "{{ local_backup_folder }}/{{ backup_filename }}"
+        file_name_on_drive: "{{ backup_filename }}"
+      register: gdrive_result
+      retries: 2
+      delay: 5
+      until: gdrive_result is success
+      delegate_to: localhost
+      no_log: true
+
+- name: Record retention stage
+  ansible.builtin.set_fact:
+    backup_failure_stage: retention
+
+- name: Inspect local artifacts for this device only
+  ansible.builtin.find:
+    paths: "{{ local_backup_folder }}"
+    file_type: file
+    recurse: false
+    patterns: "{{ inventory_hostname }}-*"
+    excludes: '*.sha256'
+  register: retention_files
+  delegate_to: localhost
+
+- name: Select old artifacts through scoped retention rules
+  ansible.builtin.set_fact:
+    old_artifacts: "{{ retention_files.files | backup_retention_candidates(local_backup_folder, inventory_hostname, backup_keep | int) }}"
+
+- name: Inspect all retention deletion targets without following symlinks
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: false
+    get_checksum: false
+    get_mime: false
+  loop: "{{ old_artifacts + (old_artifacts | map('regex_replace', '$', '.sha256') | list) }}"
+  register: retention_targets
+  delegate_to: localhost
+
+- name: Require every existing retention target to be a regular file
+  ansible.builtin.assert:
+    that:
+      - >-
+        not item.stat.exists or
+        ((item.stat.isreg | default(false)) and
+         not (item.stat.islnk | default(false)))
+    fail_msg: Refusing retention because a deletion target is not a regular file.
+  loop: "{{ retention_targets.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: Remove old artifacts and their checksum sidecars
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: "{{ retention_targets.results | map(attribute='item') | list }}"
+  delegate_to: localhost
+
+- name: Record success only after all enabled stages complete
+  ansible.builtin.set_fact:
+    backup_status: success
+    backup_failure_stage: ''
